@@ -2131,6 +2131,7 @@ p, li, .desc, .trow-desc{text-wrap:pretty;}
         <p class="desc" style="font-size:var(--fs-xs);">Los datos se almacenan localmente en este navegador. La app no los envía a un servidor. No están cifrados; en un dispositivo compartido, otras personas con acceso al mismo perfil del navegador podrían verlos.</p>
         <p class="desc" style="font-size:var(--fs-xs);">Para abrir la app necesitas conexión. Una vez abierta, funciona sin cobertura: si la pierdes, no recargues la página. Tus datos siguen guardados en el dispositivo aunque no puedas abrirla en ese momento.</p>
         <p id="datosCopia" class="desc" style="font-size:var(--fs-xs);"></p>
+        <p id="datosIlegibles" class="desc" style="font-size:var(--fs-xs);" hidden>En este dispositivo hay una copia de unos datos que no se pudieron leer. Va incluida en «Exportar datos»: descarga la copia y envíasela a quien te dio la app para intentar recuperarlos.</p>
         <div class="btn-row" style="margin-top:10px;">
           <button type="button" class="btn btn-navy" onclick="exportarDatos()"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-save"/></svg> Exportar datos</button>
           <button type="button" class="btn btn-outline" onclick="document.getElementById('importDatosInput').click()"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-upload"/></svg> Importar datos</button>
@@ -2230,7 +2231,13 @@ function loadState(){
   }catch(e){}
   if(raw){
     loadState.corrupto = true;
-    try{ localStorage.setItem(LS_KEY_CORRUPTO, raw); loadState.copiaGuardada = true; }catch(e){}
+    // Si ya había una copia de otra vez, se añade detrás: ninguna de las dos se pierde
+    try{
+      const previa = localStorage.getItem(LS_KEY_CORRUPTO);
+      const SEP = '\n----\n';
+      localStorage.setItem(LS_KEY_CORRUPTO, previa && previa !== raw && !previa.endsWith(SEP + raw) ? previa + SEP + raw : (previa || raw));
+      loadState.copiaGuardada = true;
+    }catch(e){}
   }
   return emptyState();
 }
@@ -2463,6 +2470,7 @@ function save(){
   try{
     localStorage.setItem(LS_KEY, JSON.stringify(state));
     save.pendiente = false;
+    if(typeof pedirPersistencia === 'function') pedirPersistencia();
     save.lastErrorAt = 0;   // si vuelve a fallar después de recuperarse, se avisa otra vez
     return true;
   }catch(e){
@@ -2638,7 +2646,20 @@ function tieneRegistros(){
     || !!(state.kitHerramienta || state.miMotivo);
 }
 function registrarCopia(){ try{ localStorage.setItem(LS_COPIA, nowIso()); }catch(e){} actualizarCopiaInfo(); }
+function leerCopiaIlegible(){ try{ return localStorage.getItem(LS_KEY_CORRUPTO); }catch(e){ return null; } }
+/* Pide al navegador que no borre los datos por falta de espacio. En Chrome y Safari no muestra nada;
+   se pide una vez por apertura, solo si hay algo que proteger. */
+function pedirPersistencia(){
+  if(pedirPersistencia.hecho || !tieneRegistros()) return;
+  pedirPersistencia.hecho = true;
+  try{
+    const st = navigator.storage;
+    if(st && st.persist && st.persisted) st.persisted().then(p => p || st.persist()).catch(()=>{});
+  }catch(e){}
+}
 function actualizarCopiaInfo(){
+  const il = document.getElementById('datosIlegibles');
+  if(il) il.hidden = !leerCopiaIlegible();
   const el = document.getElementById('datosCopia'), t = leerFecha(LS_COPIA);
   if(!el) return;
   if(t === null){ el.textContent = 'Todavía no has descargado ninguna copia de seguridad en este dispositivo.'; return; }
@@ -2648,6 +2669,7 @@ function actualizarCopiaInfo(){
 function avisoCopia(){
   actualizarCopiaInfo();
   if(!tieneRegistros()) return;
+  pedirPersistencia();
   const ref = Math.max(leerFecha(LS_COPIA) || 0, leerFecha(LS_AVISO_COPIA) || 0), ahora = Date.now();
   try{
     if(!ref){ localStorage.setItem(LS_AVISO_COPIA, nowIso()); return; }   // empieza a contar sin avisar
@@ -2661,6 +2683,9 @@ function exportarDatos(){
   let url = null;
   try{
     const payload = { exportFormat: EXPORT_FORMAT, exportedAt: nowIso(), ...state, dataVersion: DATA_VERSION };
+    // Unos datos que no se pudieron leer viajan en la copia para que alguien pueda recuperarlos (al importar se ignoran)
+    const ilegibles = leerCopiaIlegible();
+    if(ilegibles) payload.datosIlegibles = ilegibles;
     const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
     url = URL.createObjectURL(blob);
     const filename = `wesser-datos-${localDateStamp()}.json`;
